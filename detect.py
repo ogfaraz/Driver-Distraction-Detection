@@ -40,7 +40,6 @@ CLASSES = [
     "talking to passenger",
 ]
 
-# Indices considered distracted (everything except index 0 = safe driving)
 DISTRACTED_INDICES = set(range(1, len(CLASSES)))
 
 INPUT_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
@@ -89,7 +88,7 @@ class VideoStream:
 # ---------------------------------------------------------------------------
 
 def load_interpreter(model_path: str):
-    """Load a TFLite model.  Uses tflite-runtime if available, else TensorFlow."""
+    """Load a TFLite model. Uses tflite-runtime if available, else TensorFlow."""
     if not os.path.isfile(model_path):
         sys.exit(f"[ERROR] Model file not found: {model_path}")
 
@@ -124,12 +123,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--model",
         default=os.path.join(default_models, "model_mobinetv2_optimsize.tflite"),
-        help="Path to the .tflite model file (default: trained_models/model_mobinetv2_optimsize.tflite)",
+        help="Path to the .tflite model file",
     )
     parser.add_argument(
         "--labels",
         default=os.path.join(default_models, "labels.txt"),
-        help="Path to the labels text file (default: trained_models/labels.txt)",
+        help="Path to the labels text file",
     )
     parser.add_argument(
         "--threshold",
@@ -155,14 +154,15 @@ def parse_args() -> argparse.Namespace:
 # Overlay helpers
 # ---------------------------------------------------------------------------
 
-def draw_overlay(frame: np.ndarray, label: str, conf: float,
-                 distracted: bool, fps: float, im_w: int, im_h: int):
-    """Draw status bar, prediction text, and FPS on the frame (in-place)."""
-    color      = (0, 0, 220) if distracted else (0, 200, 0)
-    status_str = "DISTRACTED" if distracted else "SAFE"
-    text       = f"{status_str}: {label}  ({conf * 100:.1f}%)"
+def draw_overlay(frame, label, conf, distracted, fps, im_w, im_h, below_threshold=False):
+    if below_threshold:
+        color = (120, 120, 120)
+        text  = f"UNCERTAIN: {label}  ({conf * 100:.1f}%)"
+    else:
+        color      = (0, 0, 220) if distracted else (0, 200, 0)
+        status_str = "DISTRACTED" if distracted else "SAFE"
+        text       = f"{status_str}: {label}  ({conf * 100:.1f}%)"
 
-    # Semi-transparent top bar
     overlay = frame.copy()
     cv2.rectangle(overlay, (0, 0), (im_w, 65), (0, 0, 0), -1)
     cv2.addWeighted(overlay, 0.55, frame, 0.45, 0, frame)
@@ -180,13 +180,11 @@ def draw_overlay(frame: np.ndarray, label: str, conf: float,
 def main():
     args = parse_args()
 
-    # Parse resolution
     try:
         im_w, im_h = (int(v) for v in args.resolution.lower().split("x"))
     except ValueError:
         sys.exit("[ERROR] --resolution must be in WxH format, e.g. 1280x720")
 
-    # Load label map
     if not os.path.isfile(args.labels):
         sys.exit(f"[ERROR] Labels file not found: {args.labels}")
     with open(args.labels, "r") as fh:
@@ -194,7 +192,6 @@ def main():
     if labels and labels[0] == "???":
         labels.pop(0)
 
-    # Load TFLite model
     interpreter    = load_interpreter(args.model)
     input_details  = interpreter.get_input_details()
     output_details = interpreter.get_output_details()
@@ -202,7 +199,6 @@ def main():
     model_w        = input_details[0]["shape"][2]
     is_float       = input_details[0]["dtype"] == np.float32
 
-    # Start camera stream
     vs  = VideoStream(src=args.camera, resolution=(im_w, im_h)).start()
     time.sleep(1)
 
@@ -220,7 +216,6 @@ def main():
         if frame is None:
             continue
 
-        # ── Pre-process ──────────────────────────────────────────────────
         rgb     = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         resized = cv2.resize(rgb, (model_w, model_h))
         data    = np.expand_dims(resized, axis=0)
@@ -228,7 +223,6 @@ def main():
         if is_float:
             data = (data.astype(np.float32) / 255.0 - INPUT_MEAN) / INPUT_STD
 
-        # ── Inference ────────────────────────────────────────────────────
         interpreter.set_tensor(input_details[0]["index"], data)
         interpreter.invoke()
         scores = interpreter.get_tensor(output_details[0]["index"])[0]
@@ -236,11 +230,10 @@ def main():
         pred  = int(np.argmax(scores))
         conf  = float(scores[pred])
         label = labels[pred] if pred < len(labels) else f"class_{pred}"
+        distracted       = pred in DISTRACTED_INDICES
+        below_threshold  = conf < args.threshold
 
-        distracted = pred in DISTRACTED_INDICES
-
-        # ── Draw ─────────────────────────────────────────────────────────
-        draw_overlay(frame, label, conf, distracted, fps, im_w, im_h)
+        draw_overlay(frame, label, conf, distracted, fps, im_w, im_h, below_threshold)
         cv2.imshow("Driver Distraction Detection", frame)
 
         if cv2.waitKey(1) & 0xFF == ord("q"):
